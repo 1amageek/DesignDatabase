@@ -544,3 +544,18 @@ Portable collection request hashing preserves its canonical bytes and typed
 come from `ContentDigestError.errorDescription`, without runtime reflection. The
 shared portability probe injects a backend failure and requires explicit rejection;
 no profile may return a default digest or silently succeed.
+
+## CircuiteFoundation Floor Compatibility
+
+[Package.swift](Package.swift) consumes the exact CircuiteFoundation revision
+`c952ac5ebe3c21bf0cbd6d6ac239130efd732b3a`. Relative to the previous floor,
+production source changes are confined to the separate host FileSystem product.
+The lower manifest also adds Linux-only Core math-library linking. This package
+uses Core, Foundation conversion and Crypto, whose source contracts are unchanged.
+Native macOS SQLite retention, current-claim privacy/refusal, snapshot close and
+service cleanup retry tests establish this consumer compatibility. Existing Core
+Native macOS/WASI/Embedded WASI evidence remains applicable to unchanged Core
+inputs outside the Linux-only linking condition; no new Linux database proof is
+claimed. This adoption changes no database source, schema, authority or failure
+contract. FileSystem behavior remains owned by the
+[lower design](../CircuiteFoundation/Sources/CircuiteFoundationFileSystem/DESIGN.md).
