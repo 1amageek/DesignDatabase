@@ -33,6 +33,10 @@ public enum DesignRevisionCollectionDigest {
         (lease: borrowing ContentDigestUpdateLease) throws(ContentDigestError) in
         try lease.update(bytes)
       }.digest
-    } catch { throw .contentDigest(String(describing: error)) }
+    } catch {
+      throw .contentDigest(
+        error.errorDescription ?? "Content digest failed without a description."
+      )
+    }
   }
 }

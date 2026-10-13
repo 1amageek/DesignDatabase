@@ -27,6 +27,8 @@ struct NativeDesignDatabaseRetentionTests {
     #expect(active.revision == root)
     #expect(active.generation == 1)
     #expect(active.state == .active)
+    #expect(try await fixture.database.currentRetentionClaim(claimID: DesignRevisionRetentionID(rawValue: "missing")) == nil)
+    #expect(try await fixture.database.currentRetentionClaim(claimID: claimID)?.state == .active)
     #expect(try await fixture.database.retain(retainRequest) == .applied(active))
 
     let conflictingRequest = try makeRetainRequest(
@@ -97,6 +99,10 @@ struct NativeDesignDatabaseRetentionTests {
     )
     #expect(released.generation == 2)
     #expect(released.state == .released)
+    let current = try #require(try await fixture.database.currentRetentionClaim(claimID: claimID))
+    #expect(current.state == .released)
+    #expect(current.generation == released.generation)
+    #expect(current.ownerSubjectScopeID == fixture.scopeID)
     #expect(released.reachabilityGeneration > active.reachabilityGeneration)
     #expect(
       try await fixture.database.releaseRetention(releaseRequest)
@@ -169,6 +175,11 @@ struct NativeDesignDatabaseRetentionTests {
       )
     }
     #expect(try await fixture.database.retain(request) == .applied(receipt))
+    #expect(try await fixture.database.currentRetentionClaim(claimID: request.claimID)?.state == .active)
+    await fixture.authority.replaceGrants(DesignDatabaseAuthorizationGrantSet([.retain]), for: fixture.scopeID)
+    await #expect(throws: DesignDatabaseError.unauthorized(grant: .read, subjectScopeID: fixture.scopeID)) {
+      _ = try await fixture.database.currentRetentionClaim(claimID: request.claimID)
+    }
 
     await fixture.authority.replaceGrants(
       DesignDatabaseAuthorizationGrantSet([
@@ -222,6 +233,13 @@ struct NativeDesignDatabaseRetentionTests {
         requestDigest: request.requestDigest
       ) == .applied(receipt)
     )
+    let image = try #require(await persistence.snapshotImage())
+    let foreignScope = try DesignAuthorizationSubjectScopeID(high: 91, low: 92)
+    let foreign = try NativeDesignDatabase(image: image, validators: [], authorizationSubjectScopeID: foreignScope,
+      authorizationGrants: DesignDatabaseAuthorizationGrantSet([.read]),
+      authorizer: NativeDesignDatabaseAuthorizationAuthority(grantsBySubjectScope: [foreignScope: DesignDatabaseAuthorizationGrantSet([.read])]))
+    #expect(try await foreign.currentRetentionClaim(claimID: request.claimID) == nil)
+    try await foreign.close()
     try await fixture.database.close()
   }
 
@@ -363,6 +381,11 @@ struct NativeDesignDatabaseRetentionTests {
       operationID: request.operationID
     )
     #expect(unknown.operation == operation)
+    await persistence.hideNextLoad()
+    await #expect(throws: DesignDatabaseError.outcomeUnknown(operation: unknown.operation, requestDigest: unknown.requestDigest)) {
+      _ = try await fixture.database.currentRetentionClaim(claimID: request.claimID)
+    }
+    #expect(try await fixture.database.currentRetentionClaim(claimID: request.claimID) == nil)
     #expect(
       try await fixture.database.retentionStatus(
         operation: operation,
@@ -745,6 +768,8 @@ private actor ReconciliationPersistence: DesignDatabasePersisting {
   private var loadStartedWaiters: [CheckedContinuation<Void, Never>] = []
   private var loadReleaseContinuation: CheckedContinuation<Void, Never>?
   private var isClosed = false
+
+  func hideNextLoad() { shouldHideNextLoad = true }
 
   func failNextPersistAfterCommit() {
     shouldFailAfterCommit = true

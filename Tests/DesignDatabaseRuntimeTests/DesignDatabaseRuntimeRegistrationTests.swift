@@ -3,6 +3,7 @@ import CircuiteFoundationCrypto
 import Database
 import DesignDatabaseCore
 import DesignDatabaseRuntime
+import DesignDatabaseService
 import Foundation
 import Synchronization
 import Testing
@@ -1254,16 +1255,20 @@ struct DesignDatabaseRuntimeRegistrationTests {
       operationID: create.operationID, initialSchemaBundle: registration.designSchemaBundle,
       declaredFeatureCapabilities: create.declaredFeatureCapabilities, requestDigest: create.requestDigest))
     let snapshot = try await handle.openSnapshot(at: handle.genesisRevision)
-    guard case .cleanupFailed(let reason) = await runtime.close() else {
+    let service = InProcessDesignDatabaseService(database: handle, schemas: [],
+      configuration: try DesignDatabaseServiceConfiguration(maximumSessionCount: 1))
+    let remote = try makeRemoteService(service, subject: create.authorizationSubjectScopeID)
+    guard case .cleanupFailed(let reason) = try await remote.shutdown() else {
       Issue.record("Owned release failure must remain visible."); return
     }
     #expect(reason.contains("lease-release-test-failure"))
     #expect(await snapshot.close() == .alreadyClosed)
     await #expect(throws: DesignDatabaseError.closed) { _ = try await handle.resolve(.named(.main)) }
     #expect(await state.count == 1)
-    #expect(await runtime.close() == .closed)
+    #expect(try await remote.shutdown() == .closed)
     #expect(await state.count == 2)
-    #expect(await runtime.close() == .alreadyClosed)
+    #expect(try await remote.shutdown() == .alreadyClosed)
+    #expect(await runtime.close() == .closed)
     #expect(await state.count == 2)
   }
 
@@ -4516,6 +4521,24 @@ struct DesignDatabaseRuntimeRegistrationTests {
     default:
       Issue.record("A rejected identity reservation was not status-visible.")
     }
+    let rejectionPersistedState = try await firstContext.withTransaction {
+      transaction in
+      let reservation = try await transaction.fetch(
+        DesignIdentityReservationModel.self,
+        identifiedBy: DesignDatabaseRuntimeOperationClaim.key(rejectedOperation),
+        consistency: .serializable
+      )
+      let allocator = try await transaction.fetch(
+        DesignIdentityAllocatorStateModel.self,
+        identifiedBy: "active",
+        consistency: .serializable
+      )
+      return (reservation, allocator)
+    }
+    #expect(rejectionPersistedState.0 == nil)
+    #expect(rejectionPersistedState.1?.nextEntityValue == 2)
+    #expect(rejectionPersistedState.1?.nextRelationOccurrenceValue == 2)
+    #expect(rejectionPersistedState.1?.generation == 1)
     #expect(await firstAttachment.close() == .closed)
 
     let reopenedAttachment = try await DesignDatabaseRuntimeAttacher(
@@ -4583,11 +4606,11 @@ struct DesignDatabaseRuntimeRegistrationTests {
     }
     #expect(
       finalPersistedState.0?.name
-        == "0000000000000004|0000000000000004"
+        == "0000000000000003|0000000000000003"
     )
-    #expect(finalPersistedState.1?.nextEntityValue == 4)
-    #expect(finalPersistedState.1?.nextRelationOccurrenceValue == 4)
-    #expect(finalPersistedState.1?.generation == 3)
+    #expect(finalPersistedState.1?.nextEntityValue == 3)
+    #expect(finalPersistedState.1?.nextRelationOccurrenceValue == 3)
+    #expect(finalPersistedState.1?.generation == 2)
     #expect(await reopenedAttachment.close() == .closed)
   }
 
@@ -6213,6 +6236,64 @@ struct DesignDatabaseRuntimeRegistrationTests {
     #expect(await handle.close() == .closed)
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  func currentRetentionClaimRejectsCorruptionAndRevalidatesSubject() async throws {
+    let (attachment, registration, locator) = try await makeMutableAttachment()
+    let create = try genesisRequest(locator: locator, designSchemaBundle: registration.designSchemaBundle,
+      registrationDigest: registration.registrationDigest, operation: "current-retention", genesisLow: 812)
+    _ = try await attachment.createGenesis(create)
+    let descriptor = try await attachment.inspectDatabase(expectedDatabaseID: create.databaseID,
+      requiredFeatureCapabilities: create.declaredFeatureCapabilities)
+    let authority = RevocableRetentionReadAuthorizer()
+    let handle = DesignDatabaseRuntimeHandle(descriptor: descriptor,
+      authorizationSubjectScopeID: create.authorizationSubjectScopeID,
+      authorizationGrants: DesignDatabaseAuthorizationGrantSet([.read, .retain]), authorizer: authority, attachment: attachment)
+    let claimID = try DesignRevisionRetentionID(rawValue: "current-retention-claim")
+    let request = try retentionRequest(operation: "current-retain", claimID: claimID, revision: descriptor.genesisRevision)
+    guard case .applied = try await handle.retain(request) else { Issue.record("Retention must apply"); return }
+    let current = try #require(try await handle.currentRetentionClaim(claimID: claimID))
+    #expect(current.revision == descriptor.genesisRevision)
+    #expect(current.reason == request.reason)
+    #expect(current.evidenceDigest == request.evidenceDigest)
+    let foreign = DesignDatabaseRuntimeHandle(descriptor: descriptor,
+      authorizationSubjectScopeID: try DesignAuthorizationSubjectScopeID(high: 92, low: 93),
+      authorizationGrants: DesignDatabaseAuthorizationGrantSet([.read]), authorizer: authority, attachment: attachment)
+    #expect(try await foreign.currentRetentionClaim(claimID: claimID) == nil)
+    #expect(try await foreign.currentRetentionClaim(claimID: DesignRevisionRetentionID(rawValue: "missing")) == nil)
+    await authority.setReadAuthorized(false)
+    await #expect(throws: DesignDatabaseError.unauthorized(grant: .read, subjectScopeID: create.authorizationSubjectScopeID)) {
+      _ = try await handle.currentRetentionClaim(claimID: claimID)
+    }
+    await authority.setReadAuthorized(true)
+    let context = try await attachment.context()
+    for generation in [Int64(0), 3, Int64.max] {
+      try await context.withTransaction { transaction in
+        var model = try #require(try await transaction.fetch(DesignRevisionRetentionModel.self,
+          identifiedBy: claimID.rawValue, consistency: .serializable))
+        model.generation = generation
+        try await transaction.save(model, precondition: .exists)
+      }
+      do {
+        _ = try await handle.currentRetentionClaim(claimID: claimID)
+        Issue.record("Malformed generation must not be current retention")
+      } catch { guard case .corruption = error else { throw error } }
+    }
+    try await context.withTransaction { transaction in
+      var model = try #require(try await transaction.fetch(DesignRevisionRetentionModel.self,
+        identifiedBy: claimID.rawValue, consistency: .serializable))
+      model.generation = 1
+      model.revisionID = DesignRevisionID(high: 81, low: 82).description
+      try await transaction.save(model, precondition: .exists)
+    }
+    do {
+      _ = try await handle.currentRetentionClaim(claimID: claimID)
+      Issue.record("A missing active revision must not appear retained")
+    } catch { guard case .corruption = error else { throw error } }
+    #expect(await handle.close() == .closed)
+    #expect(await foreign.close() == .alreadyClosed)
+    await #expect(throws: DesignDatabaseError.closed) { _ = try await handle.currentRetentionClaim(claimID: claimID) }
+  }
+
   @Test("Retention activation and release are exact and permanently tombstoned")
   func productionRetentionLifecycle() async throws {
     let registration = try DesignDatabaseRuntimeRegistrationBuilder().build(
@@ -6273,6 +6354,11 @@ struct DesignDatabaseRuntimeRegistrationTests {
         requestDigest: canonicalCreate.requestDigest
       )
     )
+    let service = InProcessDesignDatabaseService(database: handle, schemas: [],
+      configuration: try DesignDatabaseServiceConfiguration(maximumSessionCount: 1))
+    let remote = try makeRemoteService(service, subject: subjectScopeID)
+    let remoteSession = try await remote.openSession(configuration: DesignDatabaseServiceSessionConfiguration(
+      leaseDuration: .seconds(60), maximumInFlightOperationCount: 1))
     let claimID = try DesignRevisionRetentionID(rawValue: "release-bundle")
     let retain = try retentionRequest(
       operation: "retain-genesis",
@@ -6291,6 +6377,8 @@ struct DesignDatabaseRuntimeRegistrationTests {
       Issue.record("Exact retention activation was not applied.")
       return
     }
+    #expect(try await handle.currentRetentionClaim(claimID: claimID)?.state == .active)
+    #expect(try await remoteSession.currentRetentionClaim(claimID: claimID)?.state == .active)
     #expect(try await handle.retain(retain) == first)
     #expect(
       try await handle.retentionStatus(
@@ -6342,6 +6430,13 @@ struct DesignDatabaseRuntimeRegistrationTests {
       return
     }
 
+    let current = try #require(try await handle.currentRetentionClaim(claimID: claimID))
+    #expect(current.state == .released)
+    #expect(current.generation == 2)
+    #expect(try await remoteSession.currentRetentionClaim(claimID: claimID) == current)
+    #expect(try await remoteSession.currentRetentionClaim(claimID: DesignRevisionRetentionID(rawValue: "missing")) == nil)
+    #expect(try await handle.retentionStatus(operation: active.operation, requestDigest: retain.requestDigest) == .applied(active))
+
     let reuse = try retentionRequest(
       operation: "retain-released-id",
       claimID: claimID,
@@ -6390,8 +6485,22 @@ struct DesignDatabaseRuntimeRegistrationTests {
     default:
       Issue.record("One scoped operation identifier was accepted for two operation kinds.")
     }
-    #expect(await handle.close() == .closed)
+    #expect(try await remote.shutdown() == .closed)
+    #expect(await handle.close() == .alreadyClosed)
     #expect(await provider.close() == .closed)
+  }
+
+  private func makeRemoteService(_ service: InProcessDesignDatabaseService,
+    subject: DesignAuthorizationSubjectScopeID) throws -> RemoteDesignDatabaseService {
+    let configuration = try DesignDatabaseServiceRemoteConfiguration(
+      wireCodecBudget: DesignDatabaseServiceWireCodecBudget(maximumFrameByteCount: 65_536,
+        maximumMetadataByteCount: 8_192, maximumPayloadByteCount: 32_768),
+      queryPageCodecBudget: DesignDatabaseServiceQueryPageCodecBudget(maximumFrameByteCount: 32_768,
+        maximumMetadataByteCount: 8_192, maximumRowCount: 16), requestTimeout: .seconds(5))
+    let dispatcher = DesignDatabaseServiceRemoteDispatcher(service: service,
+      subjectContext: DesignDatabaseServiceAuthenticatedSubjectContext(authorizationSubjectScopeID: subject,
+        serviceShutdownAuthorized: true), configuration: configuration)
+    return RemoteDesignDatabaseService(transport: RuntimeLoopbackTransport(dispatcher: dispatcher), configuration: configuration)
   }
 
   private func contribution<Model: Persistable>(

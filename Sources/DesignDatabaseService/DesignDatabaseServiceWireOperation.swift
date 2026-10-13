@@ -17,5 +17,6 @@ public enum DesignDatabaseServiceWireOperation: String, Sendable, Hashable, Coda
   case referenceStatus = "reference-status"
   case retain
   case releaseRetention = "release-retention"
+  case currentRetentionClaim = "current-retention-claim"
   case retentionStatus = "retention-status"
 }

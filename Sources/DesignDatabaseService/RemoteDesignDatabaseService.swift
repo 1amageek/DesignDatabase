@@ -4,6 +4,7 @@ public actor RemoteDesignDatabaseService: DesignDatabaseService {
   private enum Lifecycle {
     case open
     case closing
+    case cleanupPending
     case closed
   }
 
@@ -98,7 +99,7 @@ public actor RemoteDesignDatabaseService: DesignDatabaseService {
       return .alreadyClosed
     case .closing:
       return try await waitForShutdownCompletion().get()
-    case .open:
+    case .open, .cleanupPending:
       lifecycle = .closing
     }
 
@@ -127,6 +128,9 @@ public actor RemoteDesignDatabaseService: DesignDatabaseService {
       return try completeShutdown(outcome).get()
     }
     await closeOwnedSessions()
+    if case .cleanupFailed = result {
+      return try completeShutdown(.success(result)).get()
+    }
     do {
       try await client.closeTransport()
       outcome = .success(result)
@@ -173,7 +177,8 @@ public actor RemoteDesignDatabaseService: DesignDatabaseService {
   private func completeShutdown(
     _ outcome: Result<DesignDatabaseTermination, DesignDatabaseServiceError>
   ) -> Result<DesignDatabaseTermination, DesignDatabaseServiceError> {
-    lifecycle = .closed
+    if case .success(.cleanupFailed) = outcome { lifecycle = .cleanupPending }
+    else { lifecycle = .closed }
     let waiters = shutdownWaiters
     shutdownWaiters.removeAll(keepingCapacity: false)
     for waiter in waiters { waiter.resume(returning: outcome) }

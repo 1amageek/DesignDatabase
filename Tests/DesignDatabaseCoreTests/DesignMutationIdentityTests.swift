@@ -49,7 +49,7 @@ struct DesignMutationIdentityTests {
     let changedEntity = try planDigest(identityPlan: entityB)
     let changedOccurrence = try planDigest(identityPlan: occurrenceB)
 
-    #expect(DesignMutationPlanDigest.canonicalVersion == 2)
+    #expect(DesignMutationPlanDigest.canonicalVersion == 3)
     #expect(first != changedEntity)
     #expect(first != changedOccurrence)
     #expect(changedEntity != changedOccurrence)

@@ -91,7 +91,10 @@ let package = Package(
     ),
     .target(
       name: "DesignDatabaseCorePortabilityProbeSupport",
-      dependencies: ["DesignDatabaseCore"]
+      dependencies: [
+        "DesignDatabaseCore",
+        .product(name: "CircuiteFoundation", package: "CircuiteFoundation"),
+      ]
     ),
     .executableTarget(
       name: "DesignDatabaseCorePortabilityProbe",
@@ -126,6 +129,7 @@ let package = Package(
       name: "DesignDatabaseRuntimeTests",
       dependencies: [
         "DesignDatabaseRuntime",
+        "DesignDatabaseService",
         .product(name: "CircuiteFoundation", package: "CircuiteFoundation"),
         .product(name: "CircuiteFoundationCrypto", package: "CircuiteFoundation"),
         .product(name: "Database", package: "database-framework"),

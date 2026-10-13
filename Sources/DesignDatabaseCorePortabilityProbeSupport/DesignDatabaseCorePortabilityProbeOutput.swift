@@ -1,3 +1,4 @@
+import CircuiteFoundation
 import DesignDatabaseCore
 
 public enum DesignDatabaseCorePortabilityProbeOutput {
@@ -27,6 +28,30 @@ public enum DesignDatabaseCorePortabilityProbeOutput {
       .read,
       .proposeCandidate,
     ])
+
+    let databaseID = try DesignDatabaseID(high: 1, low: 2)
+    let collectionOperation = DesignDatabaseOperationReference(
+      databaseID: databaseID,
+      authorizationSubjectScopeID: try DesignAuthorizationSubjectScopeID(high: 5, low: 6),
+      operationID: operationID
+    )
+    do {
+      _ = try DesignRevisionCollectionDigest.request(
+        operation: collectionOperation,
+        revisions: [
+          DesignRevisionReference(
+            databaseID: databaseID,
+            revisionID: DesignRevisionID(high: 3, low: 4)
+          )
+        ],
+        using: UnavailableCollectionDigester()
+      )
+      throw DesignDatabaseCorePortabilityProbeError.valueMismatch
+    } catch DesignDatabaseError.contentDigest(let reason) {
+      guard reason == "Content digest backend is unavailable: Collection portability failure probe." else {
+        throw DesignDatabaseCorePortabilityProbeError.valueMismatch
+      }
+    }
 
     guard locator.namespace == "lsi",
           locator.segments == ["portability", "core"],

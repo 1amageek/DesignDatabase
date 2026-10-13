@@ -537,6 +537,26 @@ public actor NativeDesignDatabase: DesignDatabaseReference {
     )
   }
 
+  public func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseError) -> DesignRevisionRetentionClaim? {
+    try requireOpen()
+    guard authorizationGrants.contains(.read) else {
+      throw .unauthorized(grant: .read, subjectScopeID: authorizationSubjectScopeID)
+    }
+    try await requireAuthorization(.read)
+    try requireOpen()
+    if case .unresolvedRetention(let pending) = publicationState {
+      if case .outcomeUnknown(let unknown) = try await reconcilePendingRetention(pending) {
+        throw .outcomeUnknown(operation: unknown.operation, requestDigest: unknown.requestDigest)
+      }
+    }
+    try requirePublicationIdle()
+    guard let claim = retentionClaims[claimID],
+          claim.ownerSubjectScopeID == authorizationSubjectScopeID else { return nil }
+    return claim
+  }
+
   public func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

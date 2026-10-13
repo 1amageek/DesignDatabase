@@ -209,6 +209,12 @@ public actor InProcessDesignDatabaseServiceSession: DesignDatabaseServiceSession
     try await perform { try await database.releaseRetention(request) }
   }
 
+  public func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseServiceError) -> DesignRevisionRetentionClaim? {
+    try await perform { try await database.currentRetentionClaim(claimID: claimID) }
+  }
+
   public func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

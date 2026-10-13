@@ -70,6 +70,10 @@ public protocol DesignDatabaseServiceSession: Sendable {
     _ request: DesignRevisionRetentionReleaseRequest
   ) async throws(DesignDatabaseServiceError) -> DesignRevisionRetentionSubmission
 
+  func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseServiceError) -> DesignRevisionRetentionClaim?
+
   func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

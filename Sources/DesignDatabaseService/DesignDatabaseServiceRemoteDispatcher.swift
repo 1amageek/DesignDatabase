@@ -318,6 +318,10 @@ public actor DesignDatabaseServiceRemoteDispatcher {
         for: request,
         value: try await session(input.sessionID).releaseRetention(input.value)
       )
+    case .currentRetentionClaim:
+      let input = try decodeSessionValue(DesignRevisionRetentionID.self, from: request.payload)
+      return try successResponse(for: request,
+        value: try await session(input.sessionID).currentRetentionClaim(claimID: input.value))
     case .retentionStatus:
       let input = try decodeStatus(from: request.payload)
       return try successResponse(

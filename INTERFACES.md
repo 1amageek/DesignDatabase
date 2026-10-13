@@ -962,3 +962,19 @@ refusal, exact release followed by bounded deletion and terminal retry, active s
 refusal, missing/revoked grant, unqualified provider, scoped request mismatch, recovery,
 status and container-before-authority cleanup. Actual host OS exclusion remains the
 host provider's separate proof obligation; a test resource lease cannot qualify it.
+
+## Current retention observation
+
+`DesignDatabaseHandle` and `DesignDatabaseReference` require:
+
+```swift
+func currentRetentionClaim(
+  claimID: DesignRevisionRetentionID
+) async throws(DesignDatabaseError) -> DesignRevisionRetentionClaim?
+```
+
+`DesignDatabaseServiceSession` exposes the same operation with
+`DesignDatabaseServiceError`; its wire operation is `current-retention-claim`.
+The [owning design](DESIGN.md#current-retention-observation-and-retryable-service-shutdown)
+defines authenticated scope, current versus historical semantics, observation
+lifetime and retryable local/remote/standard-I/O shutdown.

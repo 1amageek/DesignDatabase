@@ -5,7 +5,9 @@ public actor InProcessDesignDatabaseService: DesignDatabaseService {
   private let database: any DesignDatabaseHandle
   private let schemas: [DesignSchemaDescriptor]
   private let configuration: DesignDatabaseServiceConfiguration
-  private var isShutdown = false
+  private enum Lifecycle { case open, closing, cleanupPending, closed }
+  private var lifecycle = Lifecycle.open
+  private var shutdownWaiters: [CheckedContinuation<DesignDatabaseTermination, Never>] = []
   private var nextSessionID: UInt64 = 0
   private var sessions: [
     DesignDatabaseServiceSessionID: InProcessDesignDatabaseServiceSession
@@ -24,7 +26,7 @@ public actor InProcessDesignDatabaseService: DesignDatabaseService {
   public func negotiate(
     _ request: DesignServiceNegotiationRequest
   ) async throws(DesignDatabaseServiceError) -> DesignServiceNegotiationResult {
-    guard !isShutdown else { throw .closed }
+    guard lifecycle == .open else { throw .closed }
     let report: DesignCompatibilityReport
     do {
       report = try DesignCompatibilityNegotiator.negotiate(
@@ -43,7 +45,7 @@ public actor InProcessDesignDatabaseService: DesignDatabaseService {
   public func openSession(
     configuration: DesignDatabaseServiceSessionConfiguration
   ) async throws(DesignDatabaseServiceError) -> any DesignDatabaseServiceSession {
-    guard !isShutdown else { throw .closed }
+    guard lifecycle == .open else { throw .closed }
     guard let sessionCount = UInt64(exactly: sessions.count),
           sessionCount < self.configuration.maximumSessionCount else {
       throw .sessionLimitReached(
@@ -73,8 +75,12 @@ public actor InProcessDesignDatabaseService: DesignDatabaseService {
   }
 
   public func shutdown() async -> DesignDatabaseTermination {
-    guard !isShutdown else { return .alreadyClosed }
-    isShutdown = true
+    switch lifecycle {
+    case .closed: return .alreadyClosed
+    case .closing:
+      return await withCheckedContinuation { shutdownWaiters.append($0) }
+    case .open, .cleanupPending: lifecycle = .closing
+    }
     let ownedSessions = sessions
       .sorted { $0.key < $1.key }
       .map(\.value)
@@ -82,6 +88,12 @@ public actor InProcessDesignDatabaseService: DesignDatabaseService {
     for session in ownedSessions {
       _ = await session.shutdown()
     }
-    return await database.close()
+    let result = await database.close()
+    if case .cleanupFailed = result { lifecycle = .cleanupPending }
+    else { lifecycle = .closed }
+    let waiters = shutdownWaiters
+    shutdownWaiters.removeAll(keepingCapacity: false)
+    for waiter in waiters { waiter.resume(returning: result) }
+    return result
   }
 }

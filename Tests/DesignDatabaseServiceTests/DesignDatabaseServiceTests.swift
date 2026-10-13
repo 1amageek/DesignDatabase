@@ -36,6 +36,40 @@ struct DesignDatabaseServiceTests {
     }
   }
 
+  @Test(.timeLimit(.minutes(1)))
+  func concurrentLocalShutdownJoinsAcceptedOperationDrain() async throws {
+    let fixture = try ServiceFixture()
+    let handle = try ServiceTestHandle(fixture: fixture, blocksResolve: true)
+    let service = InProcessDesignDatabaseService(database: handle, schemas: [fixture.schema],
+      configuration: try DesignDatabaseServiceConfiguration(maximumSessionCount: 1))
+    let session = try await service.openSession(configuration: DesignDatabaseServiceSessionConfiguration(
+      leaseDuration: .seconds(60), maximumInFlightOperationCount: 1))
+    let operation = Task { try await session.resolve(.named(.main)) }
+    for _ in 0..<1_000 {
+      if await handle.hasPendingResolve { break }
+      await Task.yield()
+    }
+    #expect(await handle.hasPendingResolve)
+    let first = Task { await service.shutdown() }
+    var admissionClosed = false
+    for _ in 0..<1_000 {
+      do {
+        _ = try await service.openSession(configuration: DesignDatabaseServiceSessionConfiguration(
+          leaseDuration: .seconds(60), maximumInFlightOperationCount: 1))
+      } catch DesignDatabaseServiceError.closed { admissionClosed = true; break }
+      catch DesignDatabaseServiceError.sessionLimitReached { await Task.yield() }
+      catch { throw error }
+    }
+    #expect(admissionClosed)
+    let second = Task { await service.shutdown() }
+    for _ in 0..<100 { await Task.yield() }
+    await handle.resumePendingResolves()
+    _ = try await operation.value
+    #expect(await first.value == .closed)
+    #expect(await second.value == .closed)
+    #expect(await service.shutdown() == .alreadyClosed)
+  }
+
   @Test
   func remoteDispatcherRejectsScopeMisroutingAndUnqualifiedShutdown() async throws {
     let fixture = try ServiceFixture()
@@ -192,10 +226,10 @@ struct DesignDatabaseServiceTests {
     #expect(await processIsGone(childPID))
   }
 
-  @Test
-  func standardIOHostDispatchesAndTerminatesOnTypedShutdown() async throws {
+  @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+  func standardIOHostDispatchesAndTerminatesOnTypedShutdown(retryCleanup: Bool) async throws {
     let fixture = try ServiceFixture()
-    let handle = try ServiceTestHandle(fixture: fixture, blocksResolve: false)
+    let handle = try ServiceTestHandle(fixture: fixture, blocksResolve: false, failFirstClose: retryCleanup)
     let localService = InProcessDesignDatabaseService(
       database: handle,
       schemas: [fixture.schema],
@@ -239,47 +273,46 @@ struct DesignDatabaseServiceTests {
         DesignDatabaseServiceWirePayload.Empty()
       )
     )
-    let request = try DesignDatabaseServiceWireMessage(
-      requestID: 1,
-      operation: .shutdown,
-      kind: .request,
-      payloadFormat: .json,
-      payload: payload
-    )
-    let requestFrame = try DesignDatabaseServiceWireCodec.encode(
-      request,
-      budget: remoteConfiguration.wireCodecBudget
-    )
-    try inputPipe.fileHandleForWriting.write(
-      contentsOf: DesignDatabaseServiceLengthPrefixedFrameIO.encoded(
-        requestFrame,
-        maximumFrameByteCount:
-          remoteConfiguration.wireCodecBudget.maximumFrameByteCount
+    var responseIterator = outputPipe.fileHandleForReading.bytes.makeAsyncIterator()
+    for requestID in 1...(retryCleanup ? 2 : 1) {
+      let request = try DesignDatabaseServiceWireMessage(
+        requestID: UInt64(requestID),
+        operation: .shutdown,
+        kind: .request,
+        payloadFormat: .json,
+        payload: payload
       )
-    )
-    var responseIterator = outputPipe.fileHandleForReading.bytes
-      .makeAsyncIterator()
-    let responseFrame = try #require(
-      try await DesignDatabaseServiceLengthPrefixedFrameIO.read(
-        from: &responseIterator,
-        maximumFrameByteCount:
-          remoteConfiguration.wireCodecBudget.maximumFrameByteCount
+      let requestFrame = try DesignDatabaseServiceWireCodec.encode(
+        request,
+        budget: remoteConfiguration.wireCodecBudget
       )
-    )
-    let response = try DesignDatabaseServiceWireCodec.decode(
-      responseFrame,
-      budget: remoteConfiguration.wireCodecBudget
-    )
-    #expect(response.requestID == request.requestID)
-    #expect(response.operation == .shutdown)
-    #expect(response.kind == .success)
-    #expect(response.payloadFormat == .json)
-    #expect(
-      try JSONDecoder().decode(
-        DesignDatabaseTermination.self,
-        from: Data(response.payload)
-      ) == .closed
-    )
+      try inputPipe.fileHandleForWriting.write(
+        contentsOf: DesignDatabaseServiceLengthPrefixedFrameIO.encoded(
+          requestFrame,
+          maximumFrameByteCount:
+            remoteConfiguration.wireCodecBudget.maximumFrameByteCount
+        )
+      )
+      let responseFrame = try #require(
+        try await DesignDatabaseServiceLengthPrefixedFrameIO.read(
+          from: &responseIterator,
+          maximumFrameByteCount:
+            remoteConfiguration.wireCodecBudget.maximumFrameByteCount
+        )
+      )
+      let response = try DesignDatabaseServiceWireCodec.decode(
+        responseFrame,
+        budget: remoteConfiguration.wireCodecBudget
+      )
+      #expect(response.requestID == request.requestID)
+      #expect(response.operation == .shutdown)
+      #expect(response.kind == .success)
+      #expect(response.payloadFormat == .json)
+      let termination = try JSONDecoder().decode(DesignDatabaseTermination.self, from: Data(response.payload))
+      if retryCleanup && requestID == 1 {
+        #expect(termination == .cleanupFailed(reason: "service-test-release-failure"))
+      } else { #expect(termination == .closed) }
+    }
     #expect(try await hostTask.value == .serviceShutdown)
     try inputPipe.fileHandleForWriting.close()
     try inputPipe.fileHandleForReading.close()
@@ -1301,6 +1334,8 @@ private actor ServiceTestHandle:
   private let fixture: ServiceFixture
   private let blocksResolve: Bool
   private let blocksSubmit: Bool
+  private var failFirstClose: Bool
+  private var cleanupPending = false
   private var pendingResolveContinuations: [CheckedContinuation<Void, Never>] = []
   private var pendingSubmitContinuations: [CheckedContinuation<Void, Never>] = []
   private var commitRecords: [
@@ -1324,11 +1359,13 @@ private actor ServiceTestHandle:
   init(
     fixture: ServiceFixture,
     blocksResolve: Bool,
-    blocksSubmit: Bool = false
+    blocksSubmit: Bool = false,
+    failFirstClose: Bool = false
   ) throws {
     self.fixture = fixture
     self.blocksResolve = blocksResolve
     self.blocksSubmit = blocksSubmit
+    self.failFirstClose = failFirstClose
     databaseID = fixture.databaseID
     authorizationSubjectScopeID = fixture.subjectScopeID
     featureCapabilities = try DesignCapabilitySet([])
@@ -1612,6 +1649,11 @@ private actor ServiceTestHandle:
     throw .invalidMutationPlan(reason: "The service test does not release retention.")
   }
 
+  func currentRetentionClaim(claimID: DesignRevisionRetentionID) throws(DesignDatabaseError) -> DesignRevisionRetentionClaim? {
+    guard !isClosed else { throw .closed }
+    return nil
+  }
+
   func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest
@@ -1620,7 +1662,14 @@ private actor ServiceTestHandle:
   }
 
   func close() -> DesignDatabaseTermination {
-    guard !isClosed else { return .alreadyClosed }
+    if failFirstClose {
+      failFirstClose = false
+      cleanupPending = true
+      isClosed = true
+      return .cleanupFailed(reason: "service-test-release-failure")
+    }
+    guard !isClosed || cleanupPending else { return .alreadyClosed }
+    cleanupPending = false
     isClosed = true
     resumePendingResolves()
     resumePendingSubmissions()

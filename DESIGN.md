@@ -219,15 +219,12 @@ The plan binds:
 - bounded semantic operations/chunks;
 - explicit provenance and resource budgets.
 
-Preparation:
-
-1. verifies the complete binding;
-2. reads the exact base and proposed overlay under bounds;
-3. assigns permanent entity/occurrence identities without reuse;
-4. runs generic and domain validation at their owning layers;
-5. creates immutable facet/projection/change pages;
-6. stores fixed pages under a staging root;
-7. computes the candidate manifest and canonical digests.
+Runtime preparation validates exact-base admission before claiming the operation.
+The [persistent Runtime owner](DATABASE_FRAMEWORK_RUNTIME_ARCHITECTURE.md#82-preparation)
+defines atomic validated-input, operation-claim and permanent-identity reservation,
+followed by immutable materialization and publication. Admission rejection does not
+reserve permanent identities; reserved identities remain nonreusable across retry
+and reopen. Native reference preparation remains a separate execution contract.
 
 One final framework transaction publishes the complete revision manifest and operation
 receipt or publishes no candidate. Framework retry never calls the plan builder,
@@ -505,3 +502,45 @@ exclusive participating access. A grant never fabricates an unavailable authorit
 The [Runtime lifetime contract](DATABASE_FRAMEWORK_RUNTIME_ARCHITECTURE.md#owned-container-authority-lifetime)
 separates container shutdown from release of that authority. Legacy providers and remote
 profiles without this contract return typed unsupported maintenance.
+
+## Current retention observation and retryable service shutdown
+
+`currentRetentionClaim(claimID:)` is an authenticated current-state read on the
+reference, Runtime handle and service/session contracts. Read grants are revalidated
+for the handle's subject. Missing and foreign-owned claims both return nil. A returned
+claim retains its database/exact revision, owner, generation, reason, evidence and
+active/released state; historical `retentionStatus` remains an operation outcome.
+Runtime reads one claim through a serializable public framework transaction and
+checks active revision visibility in that same transaction. Native reconciles an
+unresolved retention publication or fails explicitly before returning current state.
+
+```text
+Historical receipt -> operation/request-digest authentication
+Current claim -> exact binding and active/generation comparison at read linearization
+Host-owned exact snapshot -> GC protection through the release decision
+```
+
+Release owns final comparison and its bounded observation window; this read grants
+no approval, cross-subject inspection, permanent retention or simultaneous
+multi-database observation. Snapshot leases protect revisions from collection, not
+claims from release. Host closes those leases after its decision.
+
+Service shutdown closes admission once, joins concurrent callers and preserves
+cleanup-failed outcomes. A later shutdown retries backing release; Runtime's
+container shutdown remains exactly once. Remote cleanup-failed responses retain
+the transport for retry while session admission remains closed; successful or
+transport-failed terminal shutdown retains the existing terminal semantics.
+
+Verification belongs to Native retention tests, Runtime retention/lifecycle tests
+and service wire tests. They distinguish historical active receipts from released
+current claims, verify subject privacy and revocation, reject corrupt/missing active
+revisions and unresolved publication, and exercise retry and concurrent shutdown
+through public service APIs with real SQLite backing. Portable Core changes add
+only the same Sendable protocol requirement on Native/WASM/Embedded; host Runtime
+and service evidence remains host-specific.
+
+Portable collection request hashing preserves its canonical bytes and typed
+`contentDigest` failure across all three Core profiles. Backend failure descriptions
+come from `ContentDigestError.errorDescription`, without runtime reflection. The
+shared portability probe injects a backend failure and requires explicit rejection;
+no profile may return a default digest or silently succeed.

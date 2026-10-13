@@ -891,6 +891,23 @@ public actor DesignDatabaseRuntimeHandle:
     }
   }
 
+  public func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseError) -> DesignRevisionRetentionClaim? {
+    try await perform { try await self.currentRetentionClaimOperation(claimID: claimID) }
+  }
+
+  private func currentRetentionClaimOperation(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseError) -> DesignRevisionRetentionClaim? {
+    try requireGrant(.read)
+    try await authorizer.authorize(.read, for: authorizationSubjectScopeID)
+    return try await performStorage(operationID: nil) {
+      try await self.attachment.currentRetentionClaim(claimID: claimID,
+        databaseID: self.databaseID, authorizationSubjectScopeID: self.authorizationSubjectScopeID)
+    }
+  }
+
   public func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

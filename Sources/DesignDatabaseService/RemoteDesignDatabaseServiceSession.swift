@@ -175,6 +175,22 @@ public actor RemoteDesignDatabaseServiceSession: DesignDatabaseServiceSession {
     return try await sessionCall(operation: .releaseRetention, value: request)
   }
 
+  public func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseServiceError) -> DesignRevisionRetentionClaim? {
+    try requireOpen()
+    let claim: DesignRevisionRetentionClaim? = try await sessionCall(operation: .currentRetentionClaim, value: claimID)
+    if let claim {
+      guard claim.claimID == claimID, claim.revision.databaseID == databaseID,
+            claim.ownerSubjectScopeID == authorizationSubjectScopeID,
+            (claim.state == .active && claim.generation == 1)
+              || (claim.state == .released && claim.generation == 2) else {
+        throw .transport(.protocolViolation(reason: "A current retention response crossed its exact authenticated binding."))
+      }
+    }
+    return claim
+  }
+
   public func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

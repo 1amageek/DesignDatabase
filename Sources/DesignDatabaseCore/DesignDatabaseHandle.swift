@@ -49,6 +49,11 @@ public protocol DesignDatabaseHandle: Sendable {
     _ request: DesignRevisionRetentionReleaseRequest
   ) async throws(DesignDatabaseError) -> DesignRevisionRetentionSubmission
 
+  /// Observes the current claim owned by this authenticated subject, not an operation outcome.
+  func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID
+  ) async throws(DesignDatabaseError) -> DesignRevisionRetentionClaim?
+
   func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest

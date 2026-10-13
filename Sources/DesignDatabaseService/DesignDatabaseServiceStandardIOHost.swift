@@ -1,3 +1,4 @@
+import DesignDatabaseCore
 import Foundation
 
 public enum DesignDatabaseServiceStandardIOHost {
@@ -58,7 +59,21 @@ public enum DesignDatabaseServiceStandardIOHost {
         throw transportError
       }
       if request.operation == .shutdown {
-        return .serviceShutdown
+        let response: DesignDatabaseServiceWireMessage
+        do { response = try DesignDatabaseServiceWireCodec.decode(responseFrame, budget: wireCodecBudget) }
+        catch { throw .invalidFrame(error) }
+        if response.kind == .success {
+          guard response.payloadFormat == .json else {
+            throw .protocolViolation(reason: "A shutdown response must carry its typed JSON termination.")
+          }
+          let termination: DesignDatabaseTermination
+          do { termination = try JSONDecoder().decode(DesignDatabaseTermination.self, from: Data(response.payload)) }
+          catch { throw .serializationFailure(reason: "A shutdown termination is malformed: \(error)") }
+          switch termination {
+          case .closed, .alreadyClosed: return .serviceShutdown
+          case .cleanupFailed: break
+          }
+        }
       }
     }
   }

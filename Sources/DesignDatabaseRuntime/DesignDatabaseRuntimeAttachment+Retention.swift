@@ -324,6 +324,58 @@ extension DesignDatabaseRuntimeAttachment {
     }
   }
 
+  package func currentRetentionClaim(
+    claimID: DesignRevisionRetentionID,
+    databaseID: DesignDatabaseID,
+    authorizationSubjectScopeID: DesignAuthorizationSubjectScopeID
+  ) async throws(DesignDatabaseRuntimeError) -> DesignRevisionRetentionClaim? {
+    let databaseContext = try context()
+    do {
+      return try await databaseContext.withTransaction { transaction in
+        guard let model = try await transaction.fetch(DesignRevisionRetentionModel.self,
+          identifiedBy: claimID.rawValue, consistency: .serializable) else { return nil }
+        guard model.databaseID == databaseID.description, model.id == claimID.rawValue,
+              model.claimID == claimID.rawValue else {
+          throw DesignDatabaseRuntimeError.persistedStateCorrupt(reason: "A current retention claim has inconsistent identity.")
+        }
+        guard model.ownerSubjectScopeID == authorizationSubjectScopeID.description else { return nil }
+        let state: DesignRevisionRetentionState
+        switch (model.state, model.generation) {
+        case (0, 1): state = .active
+        case (1, 2): state = .released
+        default:
+          throw DesignDatabaseRuntimeError.persistedStateCorrupt(reason: "A current retention claim has an invalid state or generation.")
+        }
+        let revision: DesignRevisionReference
+        let reason: DesignRevisionRetentionReason
+        let evidence: ContentDigest
+        do {
+          revision = DesignRevisionReference(databaseID: databaseID,
+            revisionID: try DesignRevisionID(hexadecimalValue: model.revisionID))
+          reason = try DesignRevisionRetentionReason(rawValue: model.reason)
+          evidence = try ContentDigest(algorithm: ContentDigestAlgorithm(rawValue: model.evidenceDigestAlgorithm),
+            hexadecimalValue: model.evidenceDigestValue)
+        } catch {
+          throw DesignDatabaseRuntimeError.persistedStateCorrupt(reason: "A current retention claim contains malformed values.")
+        }
+        if state == .active {
+          guard let manifest = try await transaction.fetch(DesignRevisionManifestModel.self,
+            identifiedBy: model.revisionID, consistency: .serializable), manifest.databaseID == databaseID.description else {
+            throw DesignDatabaseRuntimeError.persistedStateCorrupt(reason: "An active retention claim has no exact revision.")
+          }
+          let lifecycle = try await transaction.fetch(DesignRevisionLifecycleModel.self,
+            identifiedBy: model.revisionID, consistency: .serializable)
+          try DesignDatabaseRuntimeRevisionLifecycle.requireVisible(lifecycle, revision: revision,
+            using: SHA256ContentDigester())
+        }
+        return DesignRevisionRetentionClaim(claimID: claimID, revision: revision,
+          ownerSubjectScopeID: authorizationSubjectScopeID, reason: reason, evidenceDigest: evidence,
+          generation: UInt64(model.generation), state: state)
+      }
+    } catch let error as DesignDatabaseRuntimeError { throw error }
+    catch { throw .retentionTransactionFailed(reason: String(describing: error)) }
+  }
+
   package func retentionStatus(
     operation: DesignDatabaseOperationReference,
     requestDigest: ContentDigest,
