@@ -3,7 +3,7 @@ import PackageDescription
 
 let circuiteFoundationDependency: Package.Dependency = .package(
     url: "https://github.com/1amageek/CircuiteFoundation.git",
-    revision: "c952ac5ebe3c21bf0cbd6d6ac239130efd732b3a"
+    exact: "26.1021.1"
 )
 
 let databaseFrameworkDependency: Package.Dependency = .package(
@@ -34,6 +34,10 @@ let package = Package(
   dependencies: [
     circuiteFoundationDependency,
     databaseFrameworkDependency,
+    // Constrain the framework's transitive APIs without importing new products.
+    .package(url: "https://github.com/1amageek/database-kit.git", exact: "26.0809.4"),
+    .package(url: "https://github.com/1amageek/database-types.git", exact: "26.0730.0"),
+    .package(url: "https://github.com/1amageek/storage-kit.git", exact: "26.0807.0"),
   ],
   targets: [
     .target(

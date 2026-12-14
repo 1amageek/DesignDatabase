@@ -547,15 +547,23 @@ no profile may return a default digest or silently succeed.
 
 ## CircuiteFoundation Floor Compatibility
 
-[Package.swift](Package.swift) consumes the exact CircuiteFoundation revision
-`c952ac5ebe3c21bf0cbd6d6ac239130efd732b3a`. Relative to the previous floor,
-production source changes are confined to the separate host FileSystem product.
-The lower manifest also adds Linux-only Core math-library linking. This package
-uses Core, Foundation conversion and Crypto, whose source contracts are unchanged.
-Native macOS SQLite retention, current-claim privacy/refusal, snapshot close and
-service cleanup retry tests establish this consumer compatibility. Existing Core
-Native macOS/WASI/Embedded WASI evidence remains applicable to unchanged Core
-inputs outside the Linux-only linking condition; no new Linux database proof is
-claimed. This adoption changes no database source, schema, authority or failure
-contract. FileSystem behavior remains owned by the
-[lower design](../CircuiteFoundation/Sources/CircuiteFoundationFileSystem/DESIGN.md).
+[Package.swift](Package.swift) pins CircuiteFoundation 26.1021.1 for compatibility
+with the public LogicDesign graph. Core adds controlled digest construction and
+canonicalization cost APIs. Database decoders do not provide a digest control
+context. The existing decoding path and the canonical bytes must remain stable.
+The separate FileSystem product is outside this dependency graph.
+
+Verify portable Core without default traits on native macOS, WASI and Embedded
+WASI, including rejection of a failed digest backend. On macOS verify retention
+authorization, revision and operation identity, persistence recovery, SQLite
+snapshot and claim lifecycle, and service reconciliation and shutdown. Adapter
+adoption needs separate verification. This change makes no Linux linking claim.
+
+The framework's QueryAST needs DatabaseKit's public Projection API. Constrain
+database-kit and database-types to the existing adapter versions at resolution
+time so standalone builds have the same API. Constrain storage-kit to 26.0807.0
+for the framework's NamespaceResolver and NamespaceCatalog contracts. This is a
+version constraint only. No database target imports or calls StorageKit.
+The database-framework version
+and SQLite trait stay fixed. No target imports a new product. Backend access
+remains through the framework.
